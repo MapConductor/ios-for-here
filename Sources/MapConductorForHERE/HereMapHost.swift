@@ -29,7 +29,7 @@ public final class HereMapHost: MapViewCoordinatorBase<HereMapViewState>, Marker
     private var circleController: HereCircleController?
     private var groundImageController: HereGroundImageController?
     private var rasterLayerController: HereRasterLayerController?
-    private var overlayScope: MapOverlayScope?
+    private var binder: MapViewBinder?
     private var infoBubbleCoordinator: InfoBubbleOverlayCoordinator?
     /// 接続中の strategy の有無。以前は `MapViewContent.markerRenderingStrategy` を
     /// 毎回覗いていたが、プラグインが capability 経由で接続する形に反転した。
@@ -131,14 +131,15 @@ public final class HereMapHost: MapViewCoordinatorBase<HereMapViewState>, Marker
         controller.registerOverlayController(rasterLayerController)
         controller.clearOverlaysHandler = { [weak self] in await self?.clearOverlays() }
 
-        let overlayScope = MapOverlayScope()
-        self.overlayScope = overlayScope
-        bindOverlayCollector(overlayScope.circleCollector, to: circleController)
-        bindOverlayCollector(overlayScope.polylineCollector, to: polylineController)
-        bindOverlayCollector(overlayScope.polygonCollector, to: polygonController)
-        bindOverlayCollector(overlayScope.rasterLayerCollector, to: rasterLayerController)
-        bindOverlayCollector(overlayScope.groundImageCollector, to: groundImageController)
-
+        let binder = MapViewBinder()
+        self.binder = binder
+        binder.bindOverlays(
+            circles: OverlaySink(circleController),
+            polylines: OverlaySink(polylineController),
+            polygons: OverlaySink(polygonController),
+            groundImages: OverlaySink(groundImageController),
+            rasterLayers: OverlaySink(rasterLayerController)
+        )
         self.infoBubbleCoordinator = InfoBubbleOverlayCoordinator(
             container: infoBubbleContainer,
             project: { [weak self] point in
@@ -268,14 +269,11 @@ public final class HereMapHost: MapViewCoordinatorBase<HereMapViewState>, Marker
     private func syncContent(_ content: MapViewContent) {
         infoBubbleCoordinator?.syncInfoBubbles(content.infoBubbles)
         markerController?.tilingOptions = content.markerTilingOptions
-        markerController?.syncMarkers(content.markers)
-        overlayScope?.groundImageCollector.sync(content.groundImages.map { $0.state })
-        overlayScope?.rasterLayerCollector.sync(content.rasterLayers.map { $0.state })
-        overlayScope?.polylineCollector.sync(content.polylines.map { $0.state })
-        overlayScope?.polygonCollector.sync(content.polygons.map { $0.state })
+        let hostContent = binder?.apply(content)
+        markerController?.syncMarkers(hostContent?.markers ?? content.markers)
         polygonController?.tiler?.refreshIfServerMoved()
-        if polylineController?.tiler?.setOptions(content.polylineTilingOptions) == true { overlayScope?.polylineCollector.flush() }
-        if circleController?.tiler?.setOptions(content.circleTilingOptions) == true { overlayScope?.circleCollector.flush() }
+        if polylineController?.tiler?.setOptions(content.polylineTilingOptions) == true { binder?.scope.polylineCollector.flush() }
+        if circleController?.tiler?.setOptions(content.circleTilingOptions) == true { binder?.scope.circleCollector.flush() }
         polylineController?.tiler?.refreshIfServerMoved()
         circleController?.tiler?.refreshIfServerMoved()
         for handler in content.polygonSyncHandlers {
@@ -284,7 +282,6 @@ public final class HereMapHost: MapViewCoordinatorBase<HereMapViewState>, Marker
                 await hullController?.add(data: states)
             }
         }
-        overlayScope?.circleCollector.sync(content.circles.map { $0.state })
         infoBubbleCoordinator?.updateAllLayouts()
     }
 
@@ -547,8 +544,8 @@ public final class HereMapHost: MapViewCoordinatorBase<HereMapViewState>, Marker
         groundImageController = nil
         rasterLayerController?.unbind()
         rasterLayerController = nil
-        overlayScope?.clear()
-        overlayScope = nil
+        binder?.unbindOverlays()
+        binder = nil
         infoBubbleCoordinator?.unbind()
         infoBubbleCoordinator = nil
         strategyMarkerSubscriptions.values.forEach { $0.cancel() }
@@ -592,7 +589,7 @@ public final class HereMapHost: MapViewCoordinatorBase<HereMapViewState>, Marker
                 // hold their membership. Reset them so the following
                 // syncContent re-adds the overlays instead of seeing "no
                 // change" and skipping the repopulate after a scene reload.
-                self.overlayScope?.clear()
+                self.binder?.scope.clear()
             }
             self.syncContent(self.latestContent)
         }

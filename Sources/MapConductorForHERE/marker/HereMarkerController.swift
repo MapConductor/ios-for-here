@@ -1,4 +1,3 @@
-import Combine
 import CoreGraphics
 import Foundation
 import heresdk
@@ -10,8 +9,6 @@ final class HereMarkerController: AbstractMarkerController<MapMarker, HereMarker
     private weak var mapView: MapView?
     /// 載せているマーカーのタイルの地図レイヤ名（``HereOverlayStacking`` の並びから外すため）。
     private var tileLayerName: String?
-    private var markerStatesById: [String: MarkerState] = [:]
-    private var markerSubscriptions: [String: AnyCancellable] = [:]
     private var draggingMarkerId: String?
     /// Mirrors `uiSettings.scrollGesture`. HERE exposes no getter for gesture
     /// state, so the view pushes the current value here and drag restore honours
@@ -37,58 +34,7 @@ final class HereMarkerController: AbstractMarkerController<MapMarker, HereMarker
         super.init(markerManager: markerManager, renderer: renderer)
     }
 
-    /// 同一一覧の再送を見抜く門番。詳細は型のコメントに。
-    private var syncIdentity = MarkerListIdentity()
 
-    func syncMarkers(_ markers: [Marker]) {
-        // 同じ一覧の再送は入口で帰す。SwiftUI はカメラが動くたびに body を
-        // 再評価し、そのたびに全マーカーがここへ来る。なぜそれが実害か
-        // （144k 件で操作の 89% が凍った）は core の MarkerListIdentity に。
-        guard syncIdentity.shouldProcess(markers) else {
-            refreshTileLayerIfNeeded()
-            return
-        }
-        let newIds = Set(markers.map { $0.id })
-        let oldIds = Set(markerStatesById.keys)
-        var newStatesById: [String: MarkerState] = [:]
-        var shouldSyncList = oldIds != newIds
-
-        for marker in markers {
-            let state = marker.state
-            if let existing = markerStatesById[state.id], existing !== state {
-                markerSubscriptions[state.id]?.cancel()
-                markerSubscriptions.removeValue(forKey: state.id)
-                if existing.fingerPrint() != state.fingerPrint() {
-                    shouldSyncList = true
-                }
-            }
-            newStatesById[state.id] = state
-            if !markerManager.hasEntity(state.id) {
-                shouldSyncList = true
-            }
-        }
-
-        markerStatesById = newStatesById
-
-        for id in oldIds.subtracting(newIds) {
-            markerSubscriptions[id]?.cancel()
-            markerSubscriptions.removeValue(forKey: id)
-        }
-
-        if shouldSyncList {
-            Task { [weak self] in
-                guard let self else { return }
-                await self.add(data: markers.map { $0.state })
-            }
-        } else {
-            refreshTileLayerIfNeeded()
-        }
-
-        for marker in markers {
-            subscribeToMarker(marker.state)
-        }
-    }
-    
     private func hitTest(
         at screenPoint: CGPoint,
         where isEligible: (MarkerState) -> Bool
@@ -298,20 +244,14 @@ final class HereMarkerController: AbstractMarkerController<MapMarker, HereMarker
         }
     }
 
-    private func subscribeToMarker(_ state: MarkerState) {
-        guard markerSubscriptions[state.id] == nil else { return }
-        markerSubscriptions[state.id] = state.onChange { [weak self] in
-            guard let self, self.markerStatesById[state.id] != nil else { return }
-            Task { [weak self] in
-                await self?.update(state: state)
-            }
-        }
+    /// The tile server may have been restarted on another port: called on
+    /// every content, as the list itself (from the scope's marker collector,
+    /// ``MapViewBinder``) only comes when it changes.
+    func refreshTilesIfServerMoved() {
+        refreshTileLayerIfNeeded()
     }
 
     func unbind() {
-        markerSubscriptions.values.forEach { $0.cancel() }
-        markerSubscriptions.removeAll()
-        markerStatesById.removeAll()
         draggingMarkerId = nil
         removeTileOverlay()
         renderer.unbind()

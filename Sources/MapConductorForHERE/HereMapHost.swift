@@ -293,20 +293,22 @@ public final class HereMapHost: MapViewCoordinatorBase<HereMapViewState>, Marker
 
     /// ネイティブの地図一式を作って返す。SwiftUI の `makeUIView` から移したもの。
     /// React Native のような非 SwiftUI ホストも同じ手順を踏めるようにしてある。
-    /// 非 SwiftUI ホスト向け。`UIView` として返す（`HereMapWrapperView` はモジュール内部型）。
+    /// 非 SwiftUI ホスト向け。`UIView` として返す（中身は `makeHostView` と同じ `MapHostView`）。
     public func makeMapView(
         projection: MapConductorCore.MapProjection,
         cameraRestriction: CameraRestriction?,
         content: MapViewContent
     ) -> UIView {
-        makeWrapperView(projection: projection, cameraRestriction: cameraRestriction, content: content)
+        makeHostView(projection: projection, cameraRestriction: cameraRestriction, content: content)
     }
 
-    func makeWrapperView(
+    /// 返すのは ios-sdk-core の `MapHostView`。吹き出しのコンテナを地図の上へ兄弟として
+    /// 重ねる（地図ビューの中に入れるとアクセシビリティから見えない。他のプロバイダも同じ器）。
+    func makeHostView(
         projection: MapConductorCore.MapProjection,
         cameraRestriction: CameraRestriction?,
         content: MapViewContent
-    ) -> HereMapWrapperView {
+    ) -> MapHostView<MapView> {
         if let sdkInitialize = handlers.sdkInitialize {
             Self.runOnce(sdkInitialize)
         }
@@ -315,10 +317,7 @@ public final class HereMapHost: MapViewCoordinatorBase<HereMapViewState>, Marker
             projection: projection == .globe ? .globe : .webMercator
         )
         let mapView = MapView(frame: .zero, options: options)
-        let wrapper = HereMapWrapperView(
-            mapView: mapView,
-            overlayContainer: infoBubbleContainer
-        )
+        let wrapper = MapHostView(map: mapView, coordinator: self)
 
         self.mapView = mapView
         // ラスター・グラウンドイメージをマップアイテムより下に置くための錨。アイテムより先に作る。

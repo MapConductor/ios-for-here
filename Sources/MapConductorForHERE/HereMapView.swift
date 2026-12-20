@@ -76,28 +76,6 @@ public struct HereMapView: View {
     }
 }
 
-final class HereMapWrapperView: UIView {
-    let mapView: MapView
-    let overlayContainer: UIView
-
-    init(mapView: MapView, overlayContainer: UIView) {
-        self.mapView = mapView
-        self.overlayContainer = overlayContainer
-        super.init(frame: .zero)
-        addSubview(mapView)
-        addSubview(overlayContainer)
-    }
-
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) has not been implemented")
-    }
-
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        mapView.frame = bounds
-        overlayContainer.frame = bounds
-    }
-}
 private struct HereMapViewRepresentable: UIViewRepresentable {
     @ObservedObject var state: HereMapViewState
     let cameraRestriction: CameraRestriction?
@@ -113,15 +91,15 @@ private struct HereMapViewRepresentable: UIViewRepresentable {
         HereMapHost(state: state, handlers: handlers)
     }
 
-    func makeUIView(context: Context) -> HereMapWrapperView {
-        context.coordinator.makeWrapperView(
+    func makeUIView(context: Context) -> MapHostView<MapView> {
+        context.coordinator.makeHostView(
             projection: projection,
             cameraRestriction: cameraRestriction,
             content: content
         )
     }
 
-    func updateUIView(_ uiView: HereMapWrapperView, context: Context) {
+    func updateUIView(_ uiView: MapHostView<MapView>, context: Context) {
         // Every evaluation of the app's `body` lands here; most calls do
         // nothing. See `MapViewStyleHost.apply`.
         context.coordinator.applyStyle(style, onDiagnostics: onStyleDiagnostics)
@@ -133,9 +111,9 @@ private struct HereMapViewRepresentable: UIViewRepresentable {
         context.coordinator.updateInfoBubbleLayouts()
     }
 
-    static func dismantleUIView(_ uiView: HereMapWrapperView, coordinator: HereMapHost) {
+    static func dismantleUIView(_ uiView: MapHostView<MapView>, coordinator: HereMapHost) {
         coordinator.disposeStyle()
         coordinator.unbind()
-        uiView.mapView.pause()
+        uiView.map.pause()
     }
 }

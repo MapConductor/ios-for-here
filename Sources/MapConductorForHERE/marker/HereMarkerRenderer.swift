@@ -45,7 +45,7 @@ final class HereMarkerRenderer: MarkerOverlayRendererProtocol, MarkerDrawOrderFr
     /// When set, drop/bounce animations run on the screen-space overlay layer
     /// (projection-independent: correct on tilted/rotated/globe views); the
     /// native marker stays hidden (opacity 0) for the duration.
-    var animationOverlay: MarkerAnimationOverlayCoordinator?
+    var animationOverlay: (any MarkerAnimationOverlayHost)?
 
     init(mapView: MapView?) {
         self.mapView = mapView

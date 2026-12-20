@@ -31,6 +31,7 @@ public final class HereMapHost: MapViewCoordinatorBase<HereMapViewState>, Marker
     private var rasterLayerController: HereRasterLayerController?
     private var binder: MapViewBinder?
     private var infoBubbleCoordinator: InfoBubbleOverlayCoordinator?
+    private var markerAnimationCoordinator: MarkerAnimationOverlayCoordinator?
     /// 接続中の strategy の有無。以前は `MapViewContent.markerRenderingStrategy` を
     /// 毎回覗いていたが、プラグインが capability 経由で接続する形に反転した。
     private var hasConnectedStrategy = false
@@ -133,14 +134,7 @@ public final class HereMapHost: MapViewCoordinatorBase<HereMapViewState>, Marker
 
         let binder = MapViewBinder()
         self.binder = binder
-        binder.bindOverlays(
-            circles: OverlaySink(circleController),
-            polylines: OverlaySink(polylineController),
-            polygons: OverlaySink(polygonController),
-            groundImages: OverlaySink(groundImageController),
-            rasterLayers: OverlaySink(rasterLayerController)
-        )
-        self.infoBubbleCoordinator = InfoBubbleOverlayCoordinator(
+        let infoBubbleCoordinator = InfoBubbleOverlayCoordinator(
             container: infoBubbleContainer,
             project: { [weak self] point in
                 guard let mapView = self?.mapView else { return nil }
@@ -156,17 +150,29 @@ public final class HereMapHost: MapViewCoordinatorBase<HereMapViewState>, Marker
                 return MarkerIconMetrics(size: icon.size, anchor: icon.anchor, infoAnchor: icon.infoAnchor)
             }
         )
+        self.infoBubbleCoordinator = infoBubbleCoordinator
 
         // Screen-space marker animation layer: shares the info-bubble
         // container (inserted below the bubbles) and the map projection.
-        markerController.renderer.animationOverlay = MarkerAnimationOverlayCoordinator(
+        markerAnimationCoordinator = MarkerAnimationOverlayCoordinator(
             container: infoBubbleContainer,
             project: { [weak self] point in
                 guard let mapView = self?.mapView else { return nil }
                 guard let p2d = mapView.geoToViewCoordinates(geoCoordinates: point.toGeoCoordinates()) else { return nil }
                 return p2d.toUIKitPoint(pixelScale: mapView.pixelScale)
             },
-            projectionGate: screenProjectionGate(feature: "marker animation overlay")
+            projectionGate: screenProjectionGate(feature: "marker animation overlay"),
+            store: binder.scope.markerAnimations
+        )
+        binder.bindOverlays(
+            markers: OverlaySink(markerController),
+            circles: OverlaySink(circleController),
+            polylines: OverlaySink(polylineController),
+            polygons: OverlaySink(polygonController),
+            groundImages: OverlaySink(groundImageController),
+            rasterLayers: OverlaySink(rasterLayerController),
+            infoBubbles: infoBubbleCoordinator,
+            markerAnimations: { [weak markerController] in markerController?.renderer.animationOverlay = $0 }
         )
 
         controller.setMapClickListener(listener: onMapClick)
@@ -267,13 +273,12 @@ public final class HereMapHost: MapViewCoordinatorBase<HereMapViewState>, Marker
     }
 
     private func syncContent(_ content: MapViewContent) {
-        infoBubbleCoordinator?.syncInfoBubbles(content.infoBubbles)
-        markerController?.tilingOptions = content.markerTilingOptions
-        let hostContent = binder?.apply(content)
-        markerController?.syncMarkers(hostContent?.markers ?? content.markers)
+        binder?.apply(content)
+        markerController?.tilingOptions = binder?.scope.markerTilingOptions ?? .Default
+        markerController?.refreshTilesIfServerMoved()
         polygonController?.tiler?.refreshIfServerMoved()
-        if polylineController?.tiler?.setOptions(content.polylineTilingOptions) == true { binder?.scope.polylineCollector.flush() }
-        if circleController?.tiler?.setOptions(content.circleTilingOptions) == true { binder?.scope.circleCollector.flush() }
+        if polylineController?.tiler?.setOptions(binder?.scope.polylineTilingOptions ?? .Default) == true { binder?.scope.polylineCollector.flush() }
+        if circleController?.tiler?.setOptions(binder?.scope.circleTilingOptions ?? .Default) == true { binder?.scope.circleCollector.flush() }
         polylineController?.tiler?.refreshIfServerMoved()
         circleController?.tiler?.refreshIfServerMoved()
         for handler in content.polygonSyncHandlers {
@@ -527,8 +532,12 @@ public final class HereMapHost: MapViewCoordinatorBase<HereMapViewState>, Marker
         mapView?.gestures.tapDelegate = nil
         mapView?.gestures.panDelegate = nil
         mapView?.gestures.longPressDelegate = nil
-        markerController?.renderer.animationOverlay?.unbind()
-        markerController?.renderer.animationOverlay = nil
+        // Finishes the running marker animations and takes the bubbles off.
+        binder?.unbindOverlays()
+        binder = nil
+        markerAnimationCoordinator?.unbind()
+        markerAnimationCoordinator = nil
+        infoBubbleCoordinator = nil
         markerController?.unbind()
         markerController = nil
         markerEventController = nil
@@ -544,10 +553,6 @@ public final class HereMapHost: MapViewCoordinatorBase<HereMapViewState>, Marker
         groundImageController = nil
         rasterLayerController?.unbind()
         rasterLayerController = nil
-        binder?.unbindOverlays()
-        binder = nil
-        infoBubbleCoordinator?.unbind()
-        infoBubbleCoordinator = nil
         strategyMarkerSubscriptions.values.forEach { $0.cancel() }
         strategyMarkerSubscriptions.removeAll()
         strategyMarkerStatesById.removeAll()
@@ -586,10 +591,10 @@ public final class HereMapHost: MapViewCoordinatorBase<HereMapViewState>, Marker
                 await self.circleController?.clear()
                 await self.groundImageController?.clear()
                 // The clears above bypass the overlay collectors, which still
-                // hold their membership. Reset them so the following
+                // hold their membership. Forget it so the following
                 // syncContent re-adds the overlays instead of seeing "no
                 // change" and skipping the repopulate after a scene reload.
-                self.binder?.scope.clear()
+                self.binder?.forgetHandedContent()
             }
             self.syncContent(self.latestContent)
         }

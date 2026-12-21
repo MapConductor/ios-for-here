@@ -39,6 +39,8 @@ final class HereMarkerRenderer: MarkerOverlayRendererProtocol, MarkerDrawOrderFr
     private var drawOrderFrame: MarkerDrawOrder.Frame = .northUp
     /// 地図に載っているマーカーと、その順位を出した state。
     private var placed: [String: (marker: MapMarker, state: MarkerState)] = [:]
+    /// The overlay runs of each marker's animations: the latest one shows the marker.
+    private let animationRuns = MarkerAnimationRuns()
     /// 順位が変わりうる変更があった（足した・外した・zIndex か位置が変わった）。
     private var needsRestack = false
 
@@ -115,23 +117,24 @@ final class HereMarkerRenderer: MarkerOverlayRendererProtocol, MarkerDrawOrderFr
         // The native marker was added with opacity 0 (pending animation);
         // reveal it at the target when the overlay finishes.
         if let overlay = animationOverlay, let marker = entity.marker {
-            marker.opacity = 0.0
             animateStartListener?(entity.state)
             let icon = (entity.state.icon ?? DefaultMarkerIcon()).toBitmapIcon()
-            let target = entity.state.position
-            overlay.start(MarkerAnimationOverlayEntry(
-                id: entity.state.id,
+            let id = entity.state.id
+            animationRuns.play(
+                on: overlay,
                 state: entity.state,
                 icon: icon,
                 animation: animation,
                 duration: animation == .Bounce ? 2.0 : 0.3,
-                onFinished: { [weak self] in
-                    marker.coordinates = target.toGeoCoordinates()
-                    marker.opacity = 1.0
-                    entity.state.animate(nil)
-                    self?.animateEndListener?(entity.state)
-                }
-            ))
+                hide: { marker.opacity = 0.0 },
+                show: { [weak self] in
+                    // The marker placed now: the controller may have replaced it.
+                    guard let placed = self?.placed[id] else { return }
+                    placed.marker.coordinates = placed.state.position.toGeoCoordinates()
+                    placed.marker.opacity = 1.0
+                },
+                ended: { [weak self] in self?.animateEndListener?(entity.state) }
+            )
             return
         }
 

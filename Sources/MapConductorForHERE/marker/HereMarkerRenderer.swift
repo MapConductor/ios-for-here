@@ -4,9 +4,7 @@ import QuartzCore
 import UIKit
 
 @MainActor
-final class HereMarkerRenderer: MarkerOverlayRendererProtocol, MarkerDrawOrderFrameReceiver {
-    typealias ActualMarker = MapMarker
-
+final class HereMarkerRenderer: AbstractMarkerOverlayRenderer<MapMarker>, MarkerDrawOrderFrameReceiver {
     private static let maxConcurrentAnimations = 30
 
     private weak var mapView: MapView?
@@ -16,9 +14,6 @@ final class HereMarkerRenderer: MarkerOverlayRendererProtocol, MarkerDrawOrderFr
     /// (e.g. during a drag or a SwiftUI body re-evaluation that creates new icon objects
     /// with identical content).
     private var appliedIconHashes: [String: Int] = [:]
-
-    var animateStartListener: OnMarkerEventHandler?
-    var animateEndListener: OnMarkerEventHandler?
 
     // ── 重なり順 ────────────────────────────────────────────────
     //
@@ -39,21 +34,15 @@ final class HereMarkerRenderer: MarkerOverlayRendererProtocol, MarkerDrawOrderFr
     private var drawOrderFrame: MarkerDrawOrder.Frame = .northUp
     /// 地図に載っているマーカーと、その順位を出した state。
     private var placed: [String: (marker: MapMarker, state: MarkerState)] = [:]
-    /// The overlay runs of each marker's animations: the latest one shows the marker.
-    private let animationRuns = MarkerAnimationRuns()
     /// 順位が変わりうる変更があった（足した・外した・zIndex か位置が変わった）。
     private var needsRestack = false
 
-    /// When set, drop/bounce animations run on the screen-space overlay layer
-    /// (projection-independent: correct on tilted/rotated/globe views); the
-    /// native marker stays hidden (opacity 0) for the duration.
-    var animationOverlay: (any MarkerAnimationOverlayHost)?
-
     init(mapView: MapView?) {
         self.mapView = mapView
+        super.init()
     }
 
-    func onAdd(data: [MarkerOverlayAddParams]) async -> [MapMarker?] {
+    override func onAdd(data: [MarkerOverlayAddParams]) async -> [MapMarker?] {
         guard let mapView else { return [] }
         return data.map { params in
             let bitmapIcon = params.bitmapIcon
@@ -77,7 +66,7 @@ final class HereMarkerRenderer: MarkerOverlayRendererProtocol, MarkerDrawOrderFr
         }
     }
 
-    func onChange(data: [MarkerOverlayChangeParams<MapMarker>]) async -> [MapMarker?] {
+    override func onChange(data: [MarkerOverlayChangeParams<MapMarker>]) async -> [MapMarker?] {
         data.map { params in
             guard let marker = params.prev.marker else { return nil }
             let state = params.current.state
@@ -95,7 +84,7 @@ final class HereMarkerRenderer: MarkerOverlayRendererProtocol, MarkerDrawOrderFr
         }
     }
 
-    func onRemove(data: [MarkerEntity<MapMarker>]) async {
+    override func onRemove(data: [MarkerEntity<MapMarker>]) async {
         guard let mapView else { return }
         for entity in data {
             markerAnimationRunners[entity.state.id]?.stop()
@@ -108,7 +97,7 @@ final class HereMarkerRenderer: MarkerOverlayRendererProtocol, MarkerDrawOrderFr
         }
     }
 
-    func onAnimate(entity: MarkerEntity<MapMarker>) async {
+    override func onAnimate(entity: MarkerEntity<MapMarker>) async {
         guard markerAnimationRunners[entity.state.id] == nil else { return }
         guard let animation = entity.state.getAnimation() else { return }
 
@@ -116,27 +105,7 @@ final class HereMarkerRenderer: MarkerOverlayRendererProtocol, MarkerDrawOrderFr
         // Projection-independent, so tilt/rotation/globe views stay correct.
         // The native marker was added with opacity 0 (pending animation);
         // reveal it at the target when the overlay finishes.
-        if let overlay = animationOverlay, let marker = entity.marker {
-            animateStartListener?(entity.state)
-            let icon = (entity.state.icon ?? DefaultMarkerIcon()).toBitmapIcon()
-            let id = entity.state.id
-            animationRuns.play(
-                on: overlay,
-                state: entity.state,
-                icon: icon,
-                animation: animation,
-                duration: animation == .Bounce ? 2.0 : 0.3,
-                hide: { marker.opacity = 0.0 },
-                show: { [weak self] in
-                    // The marker placed now: the controller may have replaced it.
-                    guard let placed = self?.placed[id] else { return }
-                    placed.marker.coordinates = placed.state.position.toGeoCoordinates()
-                    placed.marker.opacity = 1.0
-                },
-                ended: { [weak self] in self?.animateEndListener?(entity.state) }
-            )
-            return
-        }
+        if entity.marker != nil, animateOnOverlay(entity: entity) { return }
 
         switch animation {
         case .Drop:
@@ -146,7 +115,18 @@ final class HereMarkerRenderer: MarkerOverlayRendererProtocol, MarkerDrawOrderFr
         }
     }
 
-    func onPostProcess() async {
+    /// Shown through the marker placed now, where its state now is.
+    override func setMarkerVisible(_ entity: MarkerEntity<MapMarker>, visible: Bool) {
+        guard visible else {
+            entity.marker?.opacity = 0.0
+            return
+        }
+        guard let placed = placed[entity.state.id] else { return }
+        placed.marker.coordinates = placed.state.position.toGeoCoordinates()
+        placed.marker.opacity = 1.0
+    }
+
+    override func onPostProcess() async {
         if needsRestack { restack() }
     }
 
@@ -170,7 +150,7 @@ final class HereMarkerRenderer: MarkerOverlayRendererProtocol, MarkerDrawOrderFr
         }
     }
 
-    func unbind() {
+    override func unbind() {
         markerAnimationRunners.values.forEach { $0.stop() }
         markerAnimationRunners.removeAll()
         appliedIconHashes.removeAll()
